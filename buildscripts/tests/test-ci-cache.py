@@ -47,6 +47,8 @@ def main():
 
         baseline = identity()
         assert identity() == baseline
+        changed(root / "patches/libdvdnav-7.0.0-menu-availability.patch", baseline, True)
+        changed(root / "scripts/libdvdnav.sh", baseline, True)
         changed(root / "scripts/shaderc.sh", baseline, True)
         changed(root / "patches/shaderc-r30-validator-friendly-names.patch", baseline, True)
         changed(root / "include/download-deps.sh", baseline, True)
