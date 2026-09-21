@@ -60,8 +60,8 @@ args=(
 	--disable-{muxers,encoders,devices}
 	# useful to taking screenshots
 	--enable-encoder=mjpeg,png
-	# useful for the `dump-cache` command
-	--enable-muxer=mov,matroska,mpegts
+	# useful for the `dump-cache` command and mpv audio passthrough
+	--enable-muxer=mov,matroska,mpegts,spdif
 )
 ../configure "${args[@]}"
 
