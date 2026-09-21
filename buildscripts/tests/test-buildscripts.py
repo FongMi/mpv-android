@@ -2,6 +2,7 @@
 """Check buildscript failure propagation and install-tool selection on the host."""
 
 import argparse
+import difflib
 import hashlib
 import os
 from pathlib import Path
@@ -186,6 +187,67 @@ class BuildscriptTests(unittest.TestCase):
         result = self.run_shell(command + " mpv-android")
         self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
         self.assertNotIn("Skipping Gradle APK build", result.stdout)
+
+    def test_patch_callers(self):
+        self.copy_source("include/patch-libbluray.sh")
+        self.copy_source("include/apply-dependency-patch.sh")
+        patches = ("still-eof", "checked-seek", "menu-info", "bdj-pointer")
+        for name in patches:
+            self.write("buildscripts/patches/libbluray-1.4.1-" + name + ".patch", "fixture\n")
+        directory = self.root / "buildscripts/deps/libbluray"
+        directory.mkdir(parents=True)
+        self.tool("patch", 'case " $* " in *" --dry-run "*) exit 0 ;; esac\n'
+                  'if [ ! -f "$TRACE_FILE" ]; then\n'
+                  '    echo failed > "$TRACE_FILE"\n    exit 7\nfi\n'
+                  'echo continued >> "$TRACE_FILE"\n')
+        for caller, cwd in (("include/download-deps.sh", directory.parent),
+                            ("build-bdj-jars.sh", directory.parent.parent)):
+            with self.subTest(caller=caller):
+                (self.root / "trace.txt").unlink(missing_ok=True)
+                lines = (self.buildscripts / caller).read_text().splitlines()
+                command = next(line for line in lines if "include/patch-libbluray.sh" in line)
+                result = self.run_shell("source_dir=deps/libbluray\n" + command, cwd)
+                self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+                self.assertEqual(self.trace(), ["failed"])
+
+    def write_patch(self, name, files):
+        lines = []
+        for path, before, after in files:
+            lines.extend(difflib.unified_diff(before.splitlines(True), after.splitlines(True),
+                                              "a/" + path, "b/" + path))
+        self.write("buildscripts/patches/" + name + ".patch", "".join(lines))
+
+    def test_libdvdnav_patch_stack(self):
+        self.copy_source("include/apply-dependency-patch.sh")
+        source = (self.buildscripts / "include/download-deps.sh").read_text()
+        command = (". ../include/apply-dependency-patch.sh\n"
+                   + source[source.index("# libdvdnav\n"):source.index("# rubberband\n")])
+        directory = self.root / "buildscripts/deps"
+        patches = re.findall(r"\.\./patches/(libdvdnav-[\w.-]+)\.patch", command)
+        self.assertGreater(len(patches), 2)
+
+        # Later patches replace earlier context. Resume before and after the
+        # last two patches without replaying any of the preceding changes.
+        def content(index):
+            return f"start\nrevision {index}\nend\n"
+
+        for index, name in enumerate(patches):
+            self.write_patch(name, [("src/dvdnav.c", content(index), content(index + 1))])
+        total = len(patches)
+        for applied in (0, total - 2, total - 1, total):
+            with self.subTest(applied=applied):
+                path = self.write("buildscripts/deps/libdvdnav/src/dvdnav.c", content(applied))
+                result = self.run_shell(command, directory)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(path.read_text(), content(total))
+                if applied == total:
+                    self.assertEqual(result.stdout, "")
+
+        path = self.write("buildscripts/deps/libdvdnav/src/dvdnav.c", "incompatible\n")
+        result = self.run_shell(command, directory)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("libdvdnav source does not match", result.stderr)
+        self.assertEqual(path.read_text(), "incompatible\n")
 
     def test_ci_existing_ffmpeg_revision(self):
         source = (self.buildscripts / "include/download-deps.sh").read_text()
