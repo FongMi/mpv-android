@@ -18,12 +18,16 @@ v_mbedtls=3.6.8
 v_libxml2=2.15.4
 v_fontconfig=2.18.4
 v_curl=8.23.0
+v_libiconv=1.19
+v_uchardet=0.0.8
 v_lcms2=2.20
 lcms2_sha256=18ff5504fa9cc8a2b1f3591180d90ead16c8a2ea78e530523b46eab70e1ca6b9
 
 
 ## Dependency tree
 
+dep_libiconv=()
+dep_uchardet=(libiconv)
 dep_mbedtls=()
 dep_dav1d=()
 dep_libxml2=()
@@ -39,7 +43,7 @@ dep_shaderc=()
 dep_lcms2=()
 dep_libplacebo=(shaderc lcms2)
 dep_curl=(mbedtls)
-dep_mpv=(ffmpeg libass lua libplacebo curl)
+dep_mpv=(ffmpeg libass lua libplacebo curl libiconv uchardet)
 dep_mpv_android=(mpv)
 
 
@@ -54,4 +58,4 @@ v_ci_libplacebo=fongmi
 v_ci_prefix=39
 
 # filename used to uniquely identify a build prefix
-ci_tarball="prefix-ndk-${v_ndk}-opengl-vulkan-shaderc-lua-${v_lua}-unibreak-${v_unibreak}-harfbuzz-${v_harfbuzz}-fribidi-${v_fribidi}-freetype-${v_freetype}-libxml2-${v_libxml2}-fontconfig-${v_fontconfig}-mbedtls-${v_mbedtls}-curl-${v_curl}-ffmpeg-${v_ci_ffmpeg}-prefix-${v_ci_prefix}.tgz"
+ci_tarball="prefix-ndk-${v_ndk}-opengl-vulkan-shaderc-lua-${v_lua}-unibreak-${v_unibreak}-harfbuzz-${v_harfbuzz}-fribidi-${v_fribidi}-freetype-${v_freetype}-libxml2-${v_libxml2}-fontconfig-${v_fontconfig}-mbedtls-${v_mbedtls}-curl-${v_curl}-libiconv-${v_libiconv}-uchardet-${v_uchardet}-ffmpeg-${v_ci_ffmpeg}-prefix-${v_ci_prefix}.tgz"
