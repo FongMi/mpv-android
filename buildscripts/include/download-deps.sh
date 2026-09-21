@@ -87,6 +87,15 @@ if [ "$IN_CI" -eq 1 ]; then
 	fi
 fi
 
+# AVS3 baseline decoder. Keep the checked-out revision fixed across both Android ABIs.
+if [ ! -d uavs3d ]; then
+	clone_ci_commit https://github.com/uavs3/uavs3d.git "$v_ci_uavs3d" uavs3d
+fi
+if [ "$(git -C uavs3d rev-parse HEAD)" != "$v_ci_uavs3d" ]; then
+	echo "uavs3d source revision does not match the pinned build dependency." >&2
+	exit 1
+fi
+
 # freetype2
 [ ! -d freetype2 ] && git clone --recurse-submodules https://gitlab.freedesktop.org/freetype/freetype.git freetype2 -b VER-${v_freetype//./-}
 
@@ -116,6 +125,13 @@ if [ ! -d libxml2 ]; then
 	mkdir libxml2
 	$WGET https://gitlab.gnome.org/GNOME/libxml2/-/archive/v${v_libxml2}/libxml2-v${v_libxml2}.tar.gz -O - | \
 		tar -xz -C libxml2 --strip-components=1
+fi
+
+# libaribcaption
+if [ ! -d libaribcaption ]; then
+	mkdir libaribcaption
+	$WGET https://github.com/xqq/libaribcaption/archive/refs/tags/v${v_libaribcaption}.tar.gz -O - | \
+		tar -xz -C libaribcaption --strip-components=1
 fi
 
 # fontconfig
