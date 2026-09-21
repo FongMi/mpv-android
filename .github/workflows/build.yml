@@ -61,7 +61,7 @@ jobs:
       - name: Install packages
         run: |
           sudo apt-get update
-          sudo apt-get install autoconf pkgconf libtool ninja-build python3-pip gperf nasm
+          sudo apt-get install autoconf pkgconf libtool ninja-build cmake python3-pip gperf nasm
           sudo pip3 install meson
 
       - name: Download or build deps
@@ -78,8 +78,17 @@ jobs:
         run: |
           buildscripts/include/ci.sh build
 
+      - name: Export renderer SDK
+        run: buildscripts/export-renderer-sdk.sh
+
       - uses: actions/upload-artifact@v7
         with:
           name: mpv-android-fongmi
           path: app/src/main/libs/**/*.so
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mpv-android-renderer-sdk
+          path: build/renderer-sdk/**
           if-no-files-found: error

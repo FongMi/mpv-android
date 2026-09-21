@@ -51,6 +51,7 @@ def main():
         assert identity() == baseline
         changed(root / "include/download-deps.sh", baseline, True)
         changed(root / "scripts/mpv.sh", baseline, False)
+        changed(root / "patches/mpv-android-vulkan-loader.patch", baseline, False)
         changed(root / "scripts/mpv-android.sh", baseline, False)
         added = root / "patches/libdvdnav-cache-fixture.patch"
         added.write_text("new dependency patch\n")

@@ -112,7 +112,9 @@ if [[ "$1" == export || "$1" == install ]]; then
 	prefix_recipe_manifest=$(
 		for recipe in buildall.sh include/*.sh patches/*.patch scripts/*.sh; do
 			case "$recipe" in
-				include/ci.sh|scripts/mpv.sh|scripts/mpv-android.sh) continue ;;
+				include/ci.sh|scripts/mpv.sh|scripts/mpv-android.sh|\
+				patches/mpv-android-vulkan-loader.patch)
+					continue ;;
 			esac
 			sha256sum "$recipe" || exit 1
 		done

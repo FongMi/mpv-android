@@ -1,0 +1,1392 @@
+diff --git a/meson.build b/meson.build
+index 7e50bda8ab09da4119f963be419872962c9fb132..ff88ae93be367406bef272591cca56ad0577c33d 100644
+--- a/meson.build
++++ b/meson.build
+@@ -1406,7 +1406,15 @@ if features['vulkan']
+                        prefix: '#include <libplacebo/gpu.h>',
+                        dependencies: libplacebo)
+     )
+-    dependencies += vulkan
++    if features['android']
++        if cc.has_header_symbol('libplacebo/config.h', 'PL_HAVE_VK_PROC_ADDR',
++                                dependencies: libplacebo)
++            error('Android Vulkan requires libplacebo built with -Dvk-proc-addr=disabled')
++        endif
++        dependencies += vulkan.partial_dependency(includes: true, compile_args: true)
++    else
++        dependencies += vulkan
++    endif
+     sources += files('video/out/hwdec/hwdec_vulkan.c',
+                      'video/out/vulkan/context.c',
+                      'video/out/vulkan/utils.c',
+diff --git a/video/filter/vf_gpu_vulkan.c b/video/filter/vf_gpu_vulkan.c
+index a12f8ef24897d59651cb04231e166474a0b16e6f..59fd9abfb66355b04eb4ce2ce1b6c3feb0970c09 100644
+--- a/video/filter/vf_gpu_vulkan.c
++++ b/video/filter/vf_gpu_vulkan.c
+@@ -52,7 +52,6 @@ static struct offscreen_ctx *vk_offscreen_ctx_create(struct mpv_global *global,
+                                                      struct mp_log *log)
+ {
+     struct offscreen_ctx *ctx = talloc(NULL, struct offscreen_ctx);
+-    talloc_set_destructor(ctx, vk_ctx_destroy);
+     *ctx = (struct offscreen_ctx){
+         .log = log,
+     };
+@@ -70,9 +69,9 @@ static struct offscreen_ctx *vk_offscreen_ctx_create(struct mpv_global *global,
+     struct ra_ctx_opts *ctx_opts = mp_get_config_group(ctx, global, &ra_ctx_conf);
+     pl_vk_params.debug = ctx_opts->debug;
+     mppl_log_set_probing(vk->pllog, true);
+-    vk->vkinst = pl_vk_inst_create(vk->pllog, &pl_vk_params);
++    bool created = mpvk_create_instance(vk, &pl_vk_params);
+     mppl_log_set_probing(vk->pllog, false);
+-    if (!vk->vkinst)
++    if (!created)
+         goto error;
+ 
+     struct vulkan_opts *vk_opts = mp_get_config_group(ctx, global, &vulkan_conf);
+@@ -96,6 +95,7 @@ static struct offscreen_ctx *vk_offscreen_ctx_create(struct mpv_global *global,
+ 
+     ctx->ra = ractx->ra;
+     ctx->priv = vkctx;
++    talloc_set_destructor(ctx, vk_ctx_destroy);
+ 
+     talloc_free(ctx_opts);
+     talloc_free(vk_opts);
+diff --git a/video/out/hwdec/hwdec_aimagereader_vk_convert.c b/video/out/hwdec/hwdec_aimagereader_vk_convert.c
+index 68d1a3e7d3fe308b138bdc729fe0bfb2e202e826..d575c89e951f02f6d09c3bc8106d74250c896ea5 100644
+--- a/video/out/hwdec/hwdec_aimagereader_vk_convert.c
++++ b/video/out/hwdec/hwdec_aimagereader_vk_convert.c
+@@ -107,6 +107,62 @@ struct vk_output {
+     bool has_been_released;
+ };
+ 
++#define CONVERTER_VK_FUNCTIONS(INSTANCE, DEVICE) \
++    INSTANCE(GetPhysicalDeviceFormatProperties) \
++    INSTANCE(GetPhysicalDeviceImageFormatProperties) \
++    INSTANCE(GetPhysicalDeviceMemoryProperties) \
++    DEVICE(AllocateCommandBuffers) \
++    DEVICE(AllocateDescriptorSets) \
++    DEVICE(AllocateMemory) \
++    DEVICE(BeginCommandBuffer) \
++    DEVICE(BindImageMemory) \
++    DEVICE(CmdBeginRenderPass) \
++    DEVICE(CmdBindDescriptorSets) \
++    DEVICE(CmdBindPipeline) \
++    DEVICE(CmdDispatch) \
++    DEVICE(CmdDraw) \
++    DEVICE(CmdEndRenderPass) \
++    DEVICE(CmdPipelineBarrier) \
++    DEVICE(CmdPushConstants) \
++    DEVICE(CreateCommandPool) \
++    DEVICE(CreateComputePipelines) \
++    DEVICE(CreateDescriptorPool) \
++    DEVICE(CreateDescriptorSetLayout) \
++    DEVICE(CreateFence) \
++    DEVICE(CreateFramebuffer) \
++    DEVICE(CreateGraphicsPipelines) \
++    DEVICE(CreateImage) \
++    DEVICE(CreateImageView) \
++    DEVICE(CreatePipelineLayout) \
++    DEVICE(CreateRenderPass) \
++    DEVICE(CreateSampler) \
++    DEVICE(CreateSemaphore) \
++    DEVICE(CreateShaderModule) \
++    DEVICE(DestroyCommandPool) \
++    DEVICE(DestroyDescriptorPool) \
++    DEVICE(DestroyDescriptorSetLayout) \
++    DEVICE(DestroyFence) \
++    DEVICE(DestroyFramebuffer) \
++    DEVICE(DestroyImage) \
++    DEVICE(DestroyImageView) \
++    DEVICE(DestroyPipeline) \
++    DEVICE(DestroyPipelineLayout) \
++    DEVICE(DestroyRenderPass) \
++    DEVICE(DestroySampler) \
++    DEVICE(DestroySemaphore) \
++    DEVICE(DestroyShaderModule) \
++    DEVICE(EndCommandBuffer) \
++    DEVICE(FreeCommandBuffers) \
++    DEVICE(FreeMemory) \
++    DEVICE(GetDeviceQueue) \
++    DEVICE(GetFenceStatus) \
++    DEVICE(GetImageMemoryRequirements) \
++    DEVICE(QueueSubmit) \
++    DEVICE(ResetCommandBuffer) \
++    DEVICE(ResetFences) \
++    DEVICE(UpdateDescriptorSets) \
++    DEVICE(WaitForFences)
++
+ struct aimagereader_vk_convert {
+     struct mp_log *log;
+     struct ra_hwdec_mapper *mapper;
+@@ -117,6 +173,9 @@ struct aimagereader_vk_convert {
+     VkDevice device;
+     VkQueue queue;
+     uint32_t queue_family;
++#define DECLARE_VK_FUNCTION(name) PFN_vk##name name;
++    CONVERTER_VK_FUNCTIONS(DECLARE_VK_FUNCTION, DECLARE_VK_FUNCTION)
++#undef DECLARE_VK_FUNCTION
+     PFN_vkGetAndroidHardwareBufferPropertiesANDROID GetAHBProperties;
+     PFN_vkGetPhysicalDeviceImageFormatProperties2 GetImageFormatProperties2;
+     PFN_vkGetPhysicalDeviceProperties2 GetProperties2;
+@@ -203,7 +262,7 @@ static VkSemaphore create_binary_semaphore(struct aimagereader_vk_convert *p,
+         .pNext = export_sync_fd ? &export_info : NULL,
+     };
+     VkSemaphore semaphore = VK_NULL_HANDLE;
+-    if (vkCreateSemaphore(p->device, &semaphore_info, NULL, &semaphore) !=
++    if (p->CreateSemaphore(p->device, &semaphore_info, NULL, &semaphore) !=
+         VK_SUCCESS)
+         return VK_NULL_HANDLE;
+     return semaphore;
+@@ -289,12 +348,40 @@ bool aimagereader_vk_convert_available(struct ra_ctx *ra_ctx, struct mp_log *log
+            get_image_format_properties2(vk);
+ }
+ 
++static bool load_vulkan_functions(struct aimagereader_vk_convert *p,
++                                 PFN_vkGetDeviceProcAddr get_device_proc)
++{
++    const char *missing;
++#define LOAD_INSTANCE_FUNCTION(name) \
++    p->name = (PFN_vk##name)p->vk->get_proc_addr(p->vk->instance, "vk" #name); \
++    if (!p->name) { \
++        missing = "vk" #name; \
++        goto error; \
++    }
++#define LOAD_DEVICE_FUNCTION(name) \
++    p->name = (PFN_vk##name)get_device_proc(p->device, "vk" #name); \
++    if (!p->name) { \
++        missing = "vk" #name; \
++        goto error; \
++    }
++    CONVERTER_VK_FUNCTIONS(LOAD_INSTANCE_FUNCTION, LOAD_DEVICE_FUNCTION)
++#undef LOAD_DEVICE_FUNCTION
++#undef LOAD_INSTANCE_FUNCTION
++#undef CONVERTER_VK_FUNCTIONS
++    return true;
++
++error:
++    mp_verbose(p->log, "Vulkan AHardwareBuffer conversion requires %s\n",
++               missing);
++    return false;
++}
++
+ static uint32_t find_memory_type(struct aimagereader_vk_convert *p,
+                                  uint32_t type_bits,
+                                  VkMemoryPropertyFlags preferred)
+ {
+     VkPhysicalDeviceMemoryProperties props;
+-    vkGetPhysicalDeviceMemoryProperties(p->vk->phys_device, &props);
++    p->GetPhysicalDeviceMemoryProperties(p->vk->phys_device, &props);
+ 
+     for (uint32_t n = 0; n < props.memoryTypeCount; n++) {
+         if ((type_bits & (1u << n)) &&
+@@ -312,11 +399,11 @@ static void destroy_input(struct aimagereader_vk_convert *p,
+                           struct vk_input *input)
+ {
+     if (input->view)
+-        vkDestroyImageView(p->device, input->view, NULL);
++        p->DestroyImageView(p->device, input->view, NULL);
+     if (input->image)
+-        vkDestroyImage(p->device, input->image, NULL);
++        p->DestroyImage(p->device, input->image, NULL);
+     if (input->memory)
+-        vkFreeMemory(p->device, input->memory, NULL);
++        p->FreeMemory(p->device, input->memory, NULL);
+     *input = (struct vk_input){0};
+ }
+ 
+@@ -327,8 +414,8 @@ static bool finish_output(struct aimagereader_vk_convert *p,
+         return true;
+ 
+     VkResult result = wait
+-        ? vkWaitForFences(p->device, 1, &output->fence, VK_TRUE, UINT64_MAX)
+-        : vkGetFenceStatus(p->device, output->fence);
++        ? p->WaitForFences(p->device, 1, &output->fence, VK_TRUE, UINT64_MAX)
++        : p->GetFenceStatus(p->device, output->fence);
+     if (result == VK_NOT_READY)
+         return false;
+     bool device_lost = result == VK_ERROR_DEVICE_LOST;
+@@ -355,7 +442,7 @@ static bool finish_output(struct aimagereader_vk_convert *p,
+         mp_image_unrefp(&output->source_frame);
+         return false;
+     }
+-    result = vkResetFences(p->device, 1, &output->fence);
++    result = p->ResetFences(p->device, 1, &output->fence);
+     if (result == VK_ERROR_DEVICE_LOST) {
+         mp_err(p->log, "Vulkan device lost while resetting conversion fence\n");
+         output->pending = false;
+@@ -378,23 +465,23 @@ static void destroy_output(struct aimagereader_vk_convert *p,
+     if (output->ratex)
+         ra_tex_free(p->mapper->ra, &output->ratex);
+     if (output->framebuffer)
+-        vkDestroyFramebuffer(p->device, output->framebuffer, NULL);
++        p->DestroyFramebuffer(p->device, output->framebuffer, NULL);
+     if (output->view)
+-        vkDestroyImageView(p->device, output->view, NULL);
++        p->DestroyImageView(p->device, output->view, NULL);
+     if (output->image)
+-        vkDestroyImage(p->device, output->image, NULL);
++        p->DestroyImage(p->device, output->image, NULL);
+     if (output->memory)
+-        vkFreeMemory(p->device, output->memory, NULL);
++        p->FreeMemory(p->device, output->memory, NULL);
+     if (output->available)
+-        vkDestroySemaphore(p->device, output->available, NULL);
++        p->DestroySemaphore(p->device, output->available, NULL);
+     if (output->ready)
+-        vkDestroySemaphore(p->device, output->ready, NULL);
++        p->DestroySemaphore(p->device, output->ready, NULL);
+     if (output->acquire)
+-        vkDestroySemaphore(p->device, output->acquire, NULL);
++        p->DestroySemaphore(p->device, output->acquire, NULL);
+     if (output->release)
+-        vkDestroySemaphore(p->device, output->release, NULL);
++        p->DestroySemaphore(p->device, output->release, NULL);
+     if (output->fence)
+-        vkDestroyFence(p->device, output->fence, NULL);
++        p->DestroyFence(p->device, output->fence, NULL);
+     *output = (struct vk_output){0};
+ }
+ 
+@@ -413,12 +500,12 @@ static void destroy_conversion_resources(struct aimagereader_vk_convert *p)
+         output->command = VK_NULL_HANDLE;
+     }
+     if (num_commands) {
+-        vkFreeCommandBuffers(p->device, p->command_pool, num_commands,
++        p->FreeCommandBuffers(p->device, p->command_pool, num_commands,
+                              commands);
+     }
+ 
+     if (p->descriptor_pool)
+-        vkDestroyDescriptorPool(p->device, p->descriptor_pool, NULL);
++        p->DestroyDescriptorPool(p->device, p->descriptor_pool, NULL);
+     p->descriptor_pool = VK_NULL_HANDLE;
+ 
+     p->mapper->tex[0] = NULL;
+@@ -426,7 +513,7 @@ static void destroy_conversion_resources(struct aimagereader_vk_convert *p)
+         destroy_output(p, &p->outputs[n]);
+ 
+     if (p->command_pool)
+-        vkDestroyCommandPool(p->device, p->command_pool, NULL);
++        p->DestroyCommandPool(p->device, p->command_pool, NULL);
+     p->command_pool = VK_NULL_HANDLE;
+ 
+     for (int n = 0; n < p->num_inputs; n++)
+@@ -434,15 +521,15 @@ static void destroy_conversion_resources(struct aimagereader_vk_convert *p)
+     p->num_inputs = 0;
+ 
+     if (p->pipeline)
+-        vkDestroyPipeline(p->device, p->pipeline, NULL);
++        p->DestroyPipeline(p->device, p->pipeline, NULL);
+     if (p->render_pass)
+-        vkDestroyRenderPass(p->device, p->render_pass, NULL);
++        p->DestroyRenderPass(p->device, p->render_pass, NULL);
+     if (p->pipeline_layout)
+-        vkDestroyPipelineLayout(p->device, p->pipeline_layout, NULL);
++        p->DestroyPipelineLayout(p->device, p->pipeline_layout, NULL);
+     if (p->descriptor_layout)
+-        vkDestroyDescriptorSetLayout(p->device, p->descriptor_layout, NULL);
++        p->DestroyDescriptorSetLayout(p->device, p->descriptor_layout, NULL);
+     if (p->sampler)
+-        vkDestroySampler(p->device, p->sampler, NULL);
++        p->DestroySampler(p->device, p->sampler, NULL);
+     if (p->conversion)
+         p->DestroySamplerYcbcrConversion(p->device, p->conversion, NULL);
+ 
+@@ -527,7 +614,7 @@ static bool try_output_backend(struct aimagereader_vk_convert *p,
+     }
+ 
+     VkFormatProperties props;
+-    vkGetPhysicalDeviceFormatProperties(p->vk->phys_device, candidate, &props);
++    p->GetPhysicalDeviceFormatProperties(p->vk->phys_device, candidate, &props);
+     VkFormatFeatureFlags features = props.optimalTilingFeatures;
+     VkFormatFeatureFlags required =
+         VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | backend_feature;
+@@ -642,7 +729,7 @@ static bool create_output_image(struct aimagereader_vk_convert *p,
+     // A transfer-capable conversion output can be snapshotted bit for bit.
+     VkImageUsageFlags copy_usage = image_info.usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+     VkImageFormatProperties copy_props;
+-    if (vkGetPhysicalDeviceImageFormatProperties(
++    if (p->GetPhysicalDeviceImageFormatProperties(
+             p->vk->phys_device, image_info.format, image_info.imageType,
+             image_info.tiling, copy_usage, image_info.flags, &copy_props) == VK_SUCCESS &&
+         image_info.extent.width <= copy_props.maxExtent.width &&
+@@ -651,13 +738,13 @@ static bool create_output_image(struct aimagereader_vk_convert *p,
+         image_info.usage = copy_usage;
+     }
+ 
+-    if (!vk_success(p, vkCreateImage(p->device, &image_info, NULL,
++    if (!vk_success(p, p->CreateImage(p->device, &image_info, NULL,
+                                      &output->image),
+                     "creating conversion output image"))
+         return false;
+ 
+     VkMemoryRequirements requirements;
+-    vkGetImageMemoryRequirements(p->device, output->image, &requirements);
++    p->GetImageMemoryRequirements(p->device, output->image, &requirements);
+     uint32_t memory_type = find_memory_type(
+         p, requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+     if (memory_type == UINT32_MAX) {
+@@ -670,10 +757,10 @@ static bool create_output_image(struct aimagereader_vk_convert *p,
+         .allocationSize = requirements.size,
+         .memoryTypeIndex = memory_type,
+     };
+-    if (!vk_success(p, vkAllocateMemory(p->device, &alloc_info, NULL,
++    if (!vk_success(p, p->AllocateMemory(p->device, &alloc_info, NULL,
+                                         &output->memory),
+                     "allocating conversion output memory") ||
+-        !vk_success(p, vkBindImageMemory(p->device, output->image,
++        !vk_success(p, p->BindImageMemory(p->device, output->image,
+                                          output->memory, 0),
+                     "binding conversion output memory"))
+         return false;
+@@ -689,7 +776,7 @@ static bool create_output_image(struct aimagereader_vk_convert *p,
+             .layerCount = 1,
+         },
+     };
+-    if (!vk_success(p, vkCreateImageView(p->device, &view_info, NULL,
++    if (!vk_success(p, p->CreateImageView(p->device, &view_info, NULL,
+                                          &output->view),
+                     "creating conversion output view"))
+         return false;
+@@ -720,13 +807,13 @@ static bool create_output_image(struct aimagereader_vk_convert *p,
+     VkFenceCreateInfo fence_info = {
+         .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+     };
+-    if (!vk_success(p, vkCreateSemaphore(p->device, &semaphore_info, NULL,
++    if (!vk_success(p, p->CreateSemaphore(p->device, &semaphore_info, NULL,
+                                          &output->available),
+                     "creating conversion availability semaphore") ||
+-        !vk_success(p, vkCreateSemaphore(p->device, &semaphore_info, NULL,
++        !vk_success(p, p->CreateSemaphore(p->device, &semaphore_info, NULL,
+                                          &output->ready),
+                     "creating conversion completion semaphore") ||
+-        !vk_success(p, vkCreateFence(p->device, &fence_info, NULL,
++        !vk_success(p, p->CreateFence(p->device, &fence_info, NULL,
+                                      &output->fence),
+                     "creating conversion fence"))
+         return false;
+@@ -769,7 +856,7 @@ static bool select_conversion_backend(struct aimagereader_vk_convert *p,
+             ? p->vk->queue_compute
+             : p->vk->queue_graphics;
+     p->queue_family = queue.index;
+-    vkGetDeviceQueue(p->device, p->queue_family, 0, &p->queue);
++    p->GetDeviceQueue(p->device, p->queue_family, 0, &p->queue);
+     if (!p->queue) {
+         mp_err(p->log, "No Vulkan queue for AHardwareBuffer %s conversion\n",
+                conversion_backend_name(p->backend));
+@@ -781,7 +868,7 @@ static bool select_conversion_backend(struct aimagereader_vk_convert *p,
+         .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+         .queueFamilyIndex = p->queue_family,
+     };
+-    return vk_success(p, vkCreateCommandPool(p->device, &pool_info, NULL,
++    return vk_success(p, p->CreateCommandPool(p->device, &pool_info, NULL,
+                                              &p->command_pool),
+                       "creating AHardwareBuffer conversion command pool");
+ }
+@@ -803,7 +890,7 @@ static bool create_outputs(struct aimagereader_vk_convert *p)
+         .commandBufferCount = OUTPUT_COUNT,
+     };
+     VkCommandBuffer commands[OUTPUT_COUNT];
+-    if (!vk_success(p, vkAllocateCommandBuffers(p->device, &alloc_info,
++    if (!vk_success(p, p->AllocateCommandBuffers(p->device, &alloc_info,
+                                                 commands),
+                     "allocating conversion command buffers"))
+         return false;
+@@ -931,7 +1018,7 @@ static bool create_pipeline_descriptors(
+             p->backend == CONVERSION_BACKEND_COMPUTE ? 2 : 1,
+         .pPoolSizes = pool_sizes,
+     };
+-    if (!vk_success(p, vkCreateDescriptorPool(p->device, &pool_info, NULL,
++    if (!vk_success(p, p->CreateDescriptorPool(p->device, &pool_info, NULL,
+                                                &p->descriptor_pool),
+                     "creating conversion descriptor pool"))
+         return false;
+@@ -946,7 +1033,7 @@ static bool create_pipeline_descriptors(
+         .descriptorSetCount = OUTPUT_COUNT,
+         .pSetLayouts = layouts,
+     };
+-    if (!vk_success(p, vkAllocateDescriptorSets(
++    if (!vk_success(p, p->AllocateDescriptorSets(
+                         p->device, &descriptor_info, descriptors),
+                     "allocating conversion descriptors"))
+         return false;
+@@ -967,7 +1054,7 @@ static bool create_pipeline_descriptors(
+                 .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                 .pImageInfo = &target,
+             };
+-            vkUpdateDescriptorSets(p->device, 1, &write, 0, NULL);
++            p->UpdateDescriptorSets(p->device, 1, &write, 0, NULL);
+         }
+     }
+ 
+@@ -1004,7 +1091,7 @@ static bool create_pipeline(
+     // external image here is unnecessary and exposes vendor-specific paths.
+     if (!props->externalFormat) {
+         VkFormatProperties format_props;
+-        vkGetPhysicalDeviceFormatProperties(
++        p->GetPhysicalDeviceFormatProperties(
+             p->vk->phys_device, props->format, &format_props);
+         format_features = format_props.optimalTilingFeatures;
+         bool linear_chroma =
+@@ -1069,7 +1156,7 @@ static bool create_pipeline(
+         .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+         .maxLod = 0.0f,
+     };
+-    if (!vk_success(p, vkCreateSampler(p->device, &sampler_info, NULL,
++    if (!vk_success(p, p->CreateSampler(p->device, &sampler_info, NULL,
+                                        &p->sampler),
+                     "creating Android hardware-buffer sampler"))
+         return false;
+@@ -1097,7 +1184,7 @@ static bool create_pipeline(
+         .bindingCount = p->backend == CONVERSION_BACKEND_COMPUTE ? 2 : 1,
+         .pBindings = bindings,
+     };
+-    if (!vk_success(p, vkCreateDescriptorSetLayout(
++    if (!vk_success(p, p->CreateDescriptorSetLayout(
+                         p->device, &descriptor_layout_info, NULL,
+                         &p->descriptor_layout),
+                     "creating conversion descriptor layout"))
+@@ -1114,7 +1201,7 @@ static bool create_pipeline(
+         .pushConstantRangeCount = 1,
+         .pPushConstantRanges = &push_range,
+     };
+-    if (!vk_success(p, vkCreatePipelineLayout(
++    if (!vk_success(p, p->CreatePipelineLayout(
+                         p->device, &pipeline_layout_info, NULL,
+                         &p->pipeline_layout),
+                     "creating conversion pipeline layout"))
+@@ -1127,7 +1214,7 @@ static bool create_pipeline(
+             .pCode = aimagereader_comp_spv,
+         };
+         VkShaderModule shader = VK_NULL_HANDLE;
+-        if (!vk_success(p, vkCreateShaderModule(p->device, &shader_info, NULL,
++        if (!vk_success(p, p->CreateShaderModule(p->device, &shader_info, NULL,
+                                                 &shader),
+                         "creating conversion compute shader"))
+             return false;
+@@ -1142,9 +1229,9 @@ static bool create_pipeline(
+             },
+             .layout = p->pipeline_layout,
+         };
+-        VkResult result = vkCreateComputePipelines(
++        VkResult result = p->CreateComputePipelines(
+             p->device, VK_NULL_HANDLE, 1, &pipeline_info, NULL, &p->pipeline);
+-        vkDestroyShaderModule(p->device, shader, NULL);
++        p->DestroyShaderModule(p->device, shader, NULL);
+         if (!vk_success(p, result,
+                         "creating AHardwareBuffer compute pipeline"))
+             return false;
+@@ -1179,7 +1266,7 @@ static bool create_pipeline(
+         .subpassCount = 1,
+         .pSubpasses = &subpass,
+     };
+-    if (!vk_success(p, vkCreateRenderPass(p->device, &render_pass_info, NULL,
++    if (!vk_success(p, p->CreateRenderPass(p->device, &render_pass_info, NULL,
+                                           &p->render_pass),
+                     "creating conversion render pass"))
+         return false;
+@@ -1196,14 +1283,14 @@ static bool create_pipeline(
+     };
+     VkShaderModule vertex = VK_NULL_HANDLE;
+     VkShaderModule fragment = VK_NULL_HANDLE;
+-    if (!vk_success(p, vkCreateShaderModule(p->device, &vertex_info, NULL,
++    if (!vk_success(p, p->CreateShaderModule(p->device, &vertex_info, NULL,
+                                             &vertex),
+                     "creating conversion vertex shader") ||
+-        !vk_success(p, vkCreateShaderModule(p->device, &fragment_info, NULL,
++        !vk_success(p, p->CreateShaderModule(p->device, &fragment_info, NULL,
+                                             &fragment),
+                     "creating conversion fragment shader")) {
+         if (vertex)
+-            vkDestroyShaderModule(p->device, vertex, NULL);
++            p->DestroyShaderModule(p->device, vertex, NULL);
+         return false;
+     }
+ 
+@@ -1280,10 +1367,10 @@ static bool create_pipeline(
+         .layout = p->pipeline_layout,
+         .renderPass = p->render_pass,
+     };
+-    VkResult result = vkCreateGraphicsPipelines(
++    VkResult result = p->CreateGraphicsPipelines(
+         p->device, VK_NULL_HANDLE, 1, &pipeline_info, NULL, &p->pipeline);
+-    vkDestroyShaderModule(p->device, fragment, NULL);
+-    vkDestroyShaderModule(p->device, vertex, NULL);
++    p->DestroyShaderModule(p->device, fragment, NULL);
++    p->DestroyShaderModule(p->device, vertex, NULL);
+     if (!vk_success(p, result, "creating AHardwareBuffer conversion pipeline"))
+         return false;
+ 
+@@ -1298,7 +1385,7 @@ static bool create_pipeline(
+             .height = p->source.output_height,
+             .layers = 1,
+         };
+-        if (!vk_success(p, vkCreateFramebuffer(
++        if (!vk_success(p, p->CreateFramebuffer(
+                             p->device, &framebuffer_info, NULL,
+                             &output->framebuffer),
+                         "creating conversion framebuffer"))
+@@ -1551,7 +1638,7 @@ static struct vk_input *create_input(struct aimagereader_vk_convert *p,
+         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+     };
+-    if (!vk_success(p, vkCreateImage(p->device, &image_info, NULL,
++    if (!vk_success(p, p->CreateImage(p->device, &image_info, NULL,
+                                      &input->image),
+                     "creating imported Android hardware-buffer image"))
+         goto error;
+@@ -1579,10 +1666,10 @@ static struct vk_input *create_input(struct aimagereader_vk_convert *p,
+         .allocationSize = buffer_props->allocationSize,
+         .memoryTypeIndex = memory_type,
+     };
+-    if (!vk_success(p, vkAllocateMemory(p->device, &alloc_info, NULL,
++    if (!vk_success(p, p->AllocateMemory(p->device, &alloc_info, NULL,
+                                         &input->memory),
+                     "importing Android hardware-buffer memory") ||
+-        !vk_success(p, vkBindImageMemory(p->device, input->image,
++        !vk_success(p, p->BindImageMemory(p->device, input->image,
+                                          input->memory, 0),
+                     "binding Android hardware-buffer memory"))
+         goto error;
+@@ -1611,7 +1698,7 @@ static struct vk_input *create_input(struct aimagereader_vk_convert *p,
+             .layerCount = 1,
+         },
+     };
+-    if (!vk_success(p, vkCreateImageView(p->device, &view_info, NULL,
++    if (!vk_success(p, p->CreateImageView(p->device, &view_info, NULL,
+                                          &input->view),
+                     "creating Android hardware-buffer image view"))
+         goto error;
+@@ -1686,9 +1773,9 @@ static bool record_conversion(struct aimagereader_vk_convert *p,
+         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+     };
+-    if (!vk_success(p, vkResetCommandBuffer(output->command, 0),
++    if (!vk_success(p, p->ResetCommandBuffer(output->command, 0),
+                     "resetting conversion command buffer") ||
+-        !vk_success(p, vkBeginCommandBuffer(output->command, &begin_info),
++        !vk_success(p, p->BeginCommandBuffer(output->command, &begin_info),
+                     "beginning conversion command buffer"))
+         return false;
+ 
+@@ -1738,22 +1825,22 @@ static bool record_conversion(struct aimagereader_vk_convert *p,
+             },
+         },
+     };
+-    vkCmdPipelineBarrier(output->command,
++    p->CmdPipelineBarrier(output->command,
+                          VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                          conversion_stage, 0,
+                          0, NULL, 0, NULL, MP_ARRAY_SIZE(acquire), acquire);
+ 
+     if (use_compute) {
+-        vkCmdBindPipeline(output->command, VK_PIPELINE_BIND_POINT_COMPUTE,
++        p->CmdBindPipeline(output->command, VK_PIPELINE_BIND_POINT_COMPUTE,
+                           p->pipeline);
+-        vkCmdBindDescriptorSets(output->command,
++        p->CmdBindDescriptorSets(output->command,
+                                 VK_PIPELINE_BIND_POINT_COMPUTE,
+                                 p->pipeline_layout, 0, 1,
+                                 &output->descriptor, 0, NULL);
+-        vkCmdPushConstants(output->command, p->pipeline_layout,
++        p->CmdPushConstants(output->command, p->pipeline_layout,
+                            VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                            sizeof(*push), push);
+-        vkCmdDispatch(output->command,
++        p->CmdDispatch(output->command,
+                       MP_ALIGN_UP(push->output_size[0], 16) / 16,
+                       MP_ALIGN_UP(push->output_size[1], 8) / 8, 1);
+     } else {
+@@ -1768,19 +1855,19 @@ static bool record_conversion(struct aimagereader_vk_convert *p,
+                 },
+             },
+         };
+-        vkCmdBeginRenderPass(output->command, &render_pass_info,
++        p->CmdBeginRenderPass(output->command, &render_pass_info,
+                              VK_SUBPASS_CONTENTS_INLINE);
+-        vkCmdBindPipeline(output->command, VK_PIPELINE_BIND_POINT_GRAPHICS,
++        p->CmdBindPipeline(output->command, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                           p->pipeline);
+-        vkCmdBindDescriptorSets(output->command,
++        p->CmdBindDescriptorSets(output->command,
+                                 VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                 p->pipeline_layout, 0, 1,
+                                 &output->descriptor, 0, NULL);
+-        vkCmdPushConstants(output->command, p->pipeline_layout,
++        p->CmdPushConstants(output->command, p->pipeline_layout,
+                            VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                            sizeof(*push), push);
+-        vkCmdDraw(output->command, 3, 1, 0, 0);
+-        vkCmdEndRenderPass(output->command);
++        p->CmdDraw(output->command, 3, 1, 0, 0);
++        p->CmdEndRenderPass(output->command);
+     }
+ 
+     VkImageMemoryBarrier release[] = {
+@@ -1814,12 +1901,12 @@ static bool record_conversion(struct aimagereader_vk_convert *p,
+             },
+         },
+     };
+-    vkCmdPipelineBarrier(output->command,
++    p->CmdPipelineBarrier(output->command,
+                          conversion_stage,
+                          VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0,
+                          0, NULL, 0, NULL, MP_ARRAY_SIZE(release), release);
+ 
+-    return vk_success(p, vkEndCommandBuffer(output->command),
++    return vk_success(p, p->EndCommandBuffer(output->command),
+                       "ending conversion command buffer");
+ }
+ 
+@@ -1873,7 +1960,7 @@ static void reset_acquire_semaphore(struct aimagereader_vk_convert *p,
+ {
+     if (!output->acquire)
+         return;
+-    vkDestroySemaphore(p->device, output->acquire, NULL);
++    p->DestroySemaphore(p->device, output->acquire, NULL);
+     output->acquire = create_binary_semaphore(p, false);
+     if (output->acquire)
+         return;
+@@ -1929,7 +2016,7 @@ static bool submit_conversion(struct aimagereader_vk_convert *p,
+     };
+ 
+     p->vk->lock_queue(p->vk, p->queue_family, 0);
+-    VkResult result = vkQueueSubmit(p->queue, 1, &submit_info, output->fence);
++    VkResult result = p->QueueSubmit(p->queue, 1, &submit_info, output->fence);
+     p->vk->unlock_queue(p->vk, p->queue_family, 0);
+     if (!vk_success(p, result, "submitting AHardwareBuffer conversion")) {
+         if (acquire_imported)
+@@ -2004,27 +2091,28 @@ struct aimagereader_vk_convert *aimagereader_vk_convert_create(
+     PFN_vkGetDeviceProcAddr get_device_proc =
+         (PFN_vkGetDeviceProcAddr)p->vk->get_proc_addr(
+             p->vk->instance, "vkGetDeviceProcAddr");
+-    if (get_device_proc) {
+-        p->CreateSamplerYcbcrConversion =
+-            (PFN_vkCreateSamplerYcbcrConversion)get_device_proc(
+-                p->device, "vkCreateSamplerYcbcrConversion");
+-        p->DestroySamplerYcbcrConversion =
+-            (PFN_vkDestroySamplerYcbcrConversion)get_device_proc(
+-                p->device, "vkDestroySamplerYcbcrConversion");
+-        p->GetAHBProperties =
+-            (PFN_vkGetAndroidHardwareBufferPropertiesANDROID)
+-            get_device_proc(
+-                p->device,
+-                "vkGetAndroidHardwareBufferPropertiesANDROID");
+-        if (has_extension(
+-                p->vk, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME)) {
+-            p->ImportSemaphoreFd =
+-                (PFN_vkImportSemaphoreFdKHR)get_device_proc(
+-                    p->device, "vkImportSemaphoreFdKHR");
+-            p->GetSemaphoreFd =
+-                (PFN_vkGetSemaphoreFdKHR)get_device_proc(
+-                    p->device, "vkGetSemaphoreFdKHR");
+-        }
++    if (!get_device_proc || !load_vulkan_functions(p, get_device_proc))
++        goto error;
++
++    p->CreateSamplerYcbcrConversion =
++        (PFN_vkCreateSamplerYcbcrConversion)get_device_proc(
++            p->device, "vkCreateSamplerYcbcrConversion");
++    p->DestroySamplerYcbcrConversion =
++        (PFN_vkDestroySamplerYcbcrConversion)get_device_proc(
++            p->device, "vkDestroySamplerYcbcrConversion");
++    p->GetAHBProperties =
++        (PFN_vkGetAndroidHardwareBufferPropertiesANDROID)
++        get_device_proc(
++            p->device,
++            "vkGetAndroidHardwareBufferPropertiesANDROID");
++    if (has_extension(
++            p->vk, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME)) {
++        p->ImportSemaphoreFd =
++            (PFN_vkImportSemaphoreFdKHR)get_device_proc(
++                p->device, "vkImportSemaphoreFdKHR");
++        p->GetSemaphoreFd =
++            (PFN_vkGetSemaphoreFdKHR)get_device_proc(
++                p->device, "vkGetSemaphoreFdKHR");
+     }
+     VkExternalSemaphoreFeatureFlags sync_fd_features =
+         get_sync_fd_features(p->vk);
+@@ -2153,7 +2241,7 @@ static int map_image(struct aimagereader_vk_convert *p, AImage *image,
+         .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+         .pImageInfo = &source_image,
+     };
+-    vkUpdateDescriptorSets(p->device, 1, &write, 0, NULL);
++    p->UpdateDescriptorSets(p->device, 1, &write, 0, NULL);
+ 
+     struct mp_image *frame_ref = mp_image_new_ref(frame);
+     if (!frame_ref) {
+diff --git a/video/out/hwdec/hwdec_aimagereader_vk_direct.c b/video/out/hwdec/hwdec_aimagereader_vk_direct.c
+index 84bd9045e945eb5deda751bd1687c5444f04dc6f..da532668f4c91b29aaffdf38185d18fdc85d05fc 100644
+--- a/video/out/hwdec/hwdec_aimagereader_vk_direct.c
++++ b/video/out/hwdec/hwdec_aimagereader_vk_direct.c
+@@ -81,6 +81,15 @@ struct cached_acquire {
+     int release_fence;
+ };
+ 
++#define DIRECT_VK_DEVICE_FUNCTIONS(FUNCTION) \
++    FUNCTION(AllocateMemory) \
++    FUNCTION(BindImageMemory) \
++    FUNCTION(CreateImage) \
++    FUNCTION(CreateSemaphore) \
++    FUNCTION(DestroyImage) \
++    FUNCTION(DestroySemaphore) \
++    FUNCTION(FreeMemory)
++
+ struct aimagereader_vk_direct {
+     struct mp_log *log;
+     struct ra_hwdec_mapper *mapper;
+@@ -89,6 +98,10 @@ struct aimagereader_vk_direct {
+     pl_gpu gpu;
+     pl_vulkan vk;
+     VkDevice device;
++    PFN_vkGetPhysicalDeviceMemoryProperties GetPhysicalDeviceMemoryProperties;
++#define DECLARE_VK_FUNCTION(name) PFN_vk##name name;
++    DIRECT_VK_DEVICE_FUNCTIONS(DECLARE_VK_FUNCTION)
++#undef DECLARE_VK_FUNCTION
+     PFN_vkGetAndroidHardwareBufferPropertiesANDROID GetAHBProperties;
+     PFN_vkGetPhysicalDeviceImageFormatProperties2 GetImageFormatProperties2;
+     PFN_vkGetPhysicalDeviceFormatProperties2 GetFormatProperties2;
+@@ -286,7 +299,7 @@ static VkSemaphore create_binary_semaphore(struct aimagereader_vk_direct *p,
+         .pNext = export_sync_fd ? &export_info : NULL,
+     };
+     VkSemaphore semaphore = VK_NULL_HANDLE;
+-    if (vkCreateSemaphore(p->device, &semaphore_info, NULL, &semaphore) !=
++    if (p->CreateSemaphore(p->device, &semaphore_info, NULL, &semaphore) !=
+         VK_SUCCESS)
+         return VK_NULL_HANDLE;
+     return semaphore;
+@@ -297,7 +310,7 @@ static void destroy_acquire_semaphore(struct aimagereader_vk_direct *p,
+ {
+     if (!*semaphore)
+         return;
+-    vkDestroySemaphore(p->device, *semaphore, NULL);
++    p->DestroySemaphore(p->device, *semaphore, NULL);
+     *semaphore = VK_NULL_HANDLE;
+     p->acquire_sem_destroyed++;
+ }
+@@ -428,7 +441,7 @@ static uint32_t find_memory_type(struct aimagereader_vk_direct *p,
+                                  uint32_t type_bits)
+ {
+     VkPhysicalDeviceMemoryProperties props;
+-    vkGetPhysicalDeviceMemoryProperties(p->vk->phys_device, &props);
++    p->GetPhysicalDeviceMemoryProperties(p->vk->phys_device, &props);
+     for (uint32_t n = 0; n < props.memoryTypeCount; n++) {
+         if (type_bits & (1u << n))
+             return n;
+@@ -727,9 +740,9 @@ static void destroy_input(struct aimagereader_vk_direct *p, struct vk_input *inp
+     if (input->pltex)
+         pl_tex_destroy(p->gpu, &input->pltex);
+     if (input->image)
+-        vkDestroyImage(p->device, input->image, NULL);
++        p->DestroyImage(p->device, input->image, NULL);
+     if (input->memory)
+-        vkFreeMemory(p->device, input->memory, NULL);
++        p->FreeMemory(p->device, input->memory, NULL);
+     *input = (struct vk_input){0};
+ }
+ 
+@@ -822,7 +835,7 @@ static struct vk_input *create_input(
+             num_queue_families > 1 ? queue_families : NULL,
+         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+     };
+-    if (!vk_success(p, vkCreateImage(p->device, &image_info, NULL,
++    if (!vk_success(p, p->CreateImage(p->device, &image_info, NULL,
+                                      &input->image),
+                     "creating Vulkan YCbCr AHardwareBuffer image"))
+         goto error;
+@@ -849,10 +862,10 @@ static struct vk_input *create_input(
+         .allocationSize = buffer_props->allocationSize,
+         .memoryTypeIndex = memory_type,
+     };
+-    if (!vk_success(p, vkAllocateMemory(p->device, &alloc_info, NULL,
++    if (!vk_success(p, p->AllocateMemory(p->device, &alloc_info, NULL,
+                                         &input->memory),
+                     "importing Android hardware-buffer memory") ||
+-        !vk_success(p, vkBindImageMemory(p->device, input->image,
++        !vk_success(p, p->BindImageMemory(p->device, input->image,
+                                          input->memory, 0),
+                     "binding Android hardware-buffer memory"))
+         goto error;
+@@ -973,7 +986,7 @@ static bool reset_release_semaphore(struct aimagereader_vk_direct *p,
+                                     struct vk_frame *frame)
+ {
+     if (frame->release)
+-        vkDestroySemaphore(p->device, frame->release, NULL);
++        p->DestroySemaphore(p->device, frame->release, NULL);
+     frame->release =
+         create_binary_semaphore(p, p->release_sync_fd);
+     if (frame->release)
+@@ -1154,6 +1167,27 @@ static bool ensure_source_config(struct aimagereader_vk_direct *p,
+     return true;
+ }
+ 
++static bool load_vulkan_functions(struct aimagereader_vk_direct *p,
++                                 PFN_vkGetDeviceProcAddr get_device_proc)
++{
++    p->GetPhysicalDeviceMemoryProperties =
++        (PFN_vkGetPhysicalDeviceMemoryProperties)p->vk->get_proc_addr(
++            p->vk->instance, "vkGetPhysicalDeviceMemoryProperties");
++    if (!p->GetPhysicalDeviceMemoryProperties)
++        return false;
++
++#define LOAD_VK_FUNCTION(name) \
++    p->name = (PFN_vk##name)get_device_proc(p->device, "vk" #name); \
++    if (!p->name) { \
++        mp_verbose(p->log, "Vulkan AHardwareBuffer import requires vk%s\n", #name); \
++        return false; \
++    }
++    DIRECT_VK_DEVICE_FUNCTIONS(LOAD_VK_FUNCTION)
++#undef LOAD_VK_FUNCTION
++#undef DIRECT_VK_DEVICE_FUNCTIONS
++    return true;
++}
++
+ struct aimagereader_vk_direct *aimagereader_vk_direct_create(
+     struct ra_hwdec_mapper *mapper, const struct aimagereader_vk_api *api)
+ {
+@@ -1187,21 +1221,22 @@ struct aimagereader_vk_direct *aimagereader_vk_direct_create(
+     PFN_vkGetDeviceProcAddr get_device_proc =
+         (PFN_vkGetDeviceProcAddr)p->vk->get_proc_addr(
+             p->vk->instance, "vkGetDeviceProcAddr");
+-    if (get_device_proc) {
+-        p->GetAHBProperties =
+-            (PFN_vkGetAndroidHardwareBufferPropertiesANDROID)
+-            get_device_proc(
+-                p->device,
+-                "vkGetAndroidHardwareBufferPropertiesANDROID");
+-        if (has_extension(
+-                p->vk, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME)) {
+-            p->ImportSemaphoreFd =
+-                (PFN_vkImportSemaphoreFdKHR)get_device_proc(
+-                    p->device, "vkImportSemaphoreFdKHR");
+-            p->GetSemaphoreFd =
+-                (PFN_vkGetSemaphoreFdKHR)get_device_proc(
+-                    p->device, "vkGetSemaphoreFdKHR");
+-        }
++    if (!get_device_proc || !load_vulkan_functions(p, get_device_proc))
++        goto error;
++
++    p->GetAHBProperties =
++        (PFN_vkGetAndroidHardwareBufferPropertiesANDROID)
++        get_device_proc(
++            p->device,
++            "vkGetAndroidHardwareBufferPropertiesANDROID");
++    if (has_extension(
++            p->vk, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME)) {
++        p->ImportSemaphoreFd =
++            (PFN_vkImportSemaphoreFdKHR)get_device_proc(
++                p->device, "vkImportSemaphoreFdKHR");
++        p->GetSemaphoreFd =
++            (PFN_vkGetSemaphoreFdKHR)get_device_proc(
++                p->device, "vkGetSemaphoreFdKHR");
+     }
+     if (!p->GetAHBProperties || !p->GetImageFormatProperties2 ||
+         !p->GetFormatProperties2)
+@@ -1239,7 +1274,7 @@ void aimagereader_vk_direct_destroy(struct aimagereader_vk_direct **state)
+         struct vk_frame *frame = &p->frames[n];
+         destroy_acquire_semaphore(p, &frame->acquire);
+         if (frame->release)
+-            vkDestroySemaphore(p->device, frame->release, NULL);
++            p->DestroySemaphore(p->device, frame->release, NULL);
+     }
+     while (p->num_acquire_cache) {
+         struct cached_acquire *cached =
+diff --git a/video/out/vulkan/common.h b/video/out/vulkan/common.h
+index efa3ecf3cd5ea70ed1568fcaddec23123cfb6339..4f55cd413d94d0fafdb5bd6b27d42c9e8ba4d04b 100644
+--- a/video/out/vulkan/common.h
++++ b/video/out/vulkan/common.h
+@@ -32,6 +32,9 @@
+ struct mpvk_ctx {
+     pl_log pllog;
+     pl_vk_inst vkinst;
++#if HAVE_ANDROID
++    void *loader;
++#endif
+     const char *const *inst_extensions;
+     int num_inst_extensions;
+     pl_vulkan vulkan;
+diff --git a/video/out/vulkan/context.c b/video/out/vulkan/context.c
+index 1c952a0c2165f83c2d25fe9fc35fe6709ebd8537..9469fc468cbcd93cabb2b3e54e01fee2a5e0403f 100644
+--- a/video/out/vulkan/context.c
++++ b/video/out/vulkan/context.c
+@@ -24,6 +24,7 @@
+ #include "video/out/placebo/utils.h"
+ 
+ #include "context.h"
++#include "utils.h"
+ 
+ struct vulkan_opts {
+     char *device; // force a specific GPU
+@@ -37,36 +38,41 @@ static inline OPT_STRING_VALIDATE_FUNC(vk_validate_dev)
+ {
+     int ret = M_OPT_EXIT;
+     void *ta_ctx = talloc_new(NULL);
+-    pl_log pllog = mppl_log_create(ta_ctx, log);
+-    if (!pllog)
++    struct mpvk_ctx vk = {0};
++    vk.pllog = mppl_log_create(ta_ctx, log);
++    if (!vk.pllog)
+         goto done;
+ 
+     // Create a dummy instance to validate/list the devices
+-    mppl_log_set_probing(pllog, true);
+-    pl_vk_inst inst = pl_vk_inst_create(pllog, pl_vk_inst_params());
+-    mppl_log_set_probing(pllog, false);
+-    if (!inst) {
++    mppl_log_set_probing(vk.pllog, true);
++    bool created = mpvk_create_instance(&vk, pl_vk_inst_params());
++    mppl_log_set_probing(vk.pllog, false);
++    if (!created) {
+         mp_info(log, "Failed to create Vulkan instance\n");
+         goto done;
+     }
+ 
++    pl_vk_inst inst = vk.vkinst;
++    PFN_vkEnumeratePhysicalDevices enumerate_devices =
++        (PFN_vkEnumeratePhysicalDevices)inst->get_proc_addr(
++            inst->instance, "vkEnumeratePhysicalDevices");
+     PFN_vkGetPhysicalDeviceProperties2 get_properties =
+         (PFN_vkGetPhysicalDeviceProperties2)inst->get_proc_addr(
+             inst->instance, "vkGetPhysicalDeviceProperties2");
+-    if (!get_properties) {
++    if (!get_properties || !enumerate_devices) {
+         mp_info(log, "Failed to load Vulkan device properties function\n");
+         goto done;
+     }
+ 
+     uint32_t num = 0;
+-    VkResult res = vkEnumeratePhysicalDevices(inst->instance, &num, NULL);
++    VkResult res = enumerate_devices(inst->instance, &num, NULL);
+     if (res != VK_SUCCESS) {
+         mp_info(log, "Failed to enumerate Vulkan devices\n");
+         goto done;
+     }
+ 
+     VkPhysicalDevice *devices = talloc_array(ta_ctx, VkPhysicalDevice, num);
+-    res = vkEnumeratePhysicalDevices(inst->instance, &num, devices);
++    res = enumerate_devices(inst->instance, &num, devices);
+     if (res != VK_SUCCESS)
+         goto done;
+ 
+@@ -120,8 +126,7 @@ static inline OPT_STRING_VALIDATE_FUNC(vk_validate_dev)
+                BSTR_P(param));
+ 
+ done:
+-    pl_vk_inst_destroy(&inst);
+-    pl_log_destroy(&pllog);
++    mpvk_uninit(&vk);
+     talloc_free(ta_ctx);
+     return ret;
+ }
+@@ -176,8 +181,7 @@ static void ra_vk_ctx_destroy_surface(struct mpvk_ctx *vk)
+ {
+     if (vk->swapchain)
+         pl_swapchain_destroy(&vk->swapchain);
+-    if (vk->surface != VK_NULL_HANDLE)
+-        vkDestroySurfaceKHR(vk->vkinst->instance, vk->surface, NULL);
++    mpvk_destroy_surface(vk, vk->surface);
+     vk->surface = VK_NULL_HANDLE;
+ }
+ 
+diff --git a/video/out/vulkan/context_android.c b/video/out/vulkan/context_android.c
+index 8a0dcfe88c05cf86744e26d42e3506676adcdb50..3d7b3326272e1a18f81ba36557c9c4e5ba9ecfca 100644
+--- a/video/out/vulkan/context_android.c
++++ b/video/out/vulkan/context_android.c
+@@ -47,9 +47,18 @@ static VkSurfaceKHR android_create_surface(struct ra_ctx *ctx,
+          .window = native_window,
+     };
+ 
++    VkInstance inst = vk->vkinst->instance;
++    PFN_vkCreateAndroidSurfaceKHR create_surface = (PFN_vkCreateAndroidSurfaceKHR)
++        vk->vkinst->get_proc_addr(inst, "vkCreateAndroidSurfaceKHR");
++    if (!create_surface ||
++        !vk->vkinst->get_proc_addr(inst, "vkDestroySurfaceKHR"))
++    {
++        MP_MSG(ctx, msgl, "Failed to load Android Vulkan surface functions\n");
++        return VK_NULL_HANDLE;
++    }
++
+     VkSurfaceKHR surface = VK_NULL_HANDLE;
+-    VkResult res = vkCreateAndroidSurfaceKHR(vk->vkinst->instance, &info,
+-                                             NULL, &surface);
++    VkResult res = create_surface(inst, &info, NULL, &surface);
+     if (res != VK_SUCCESS) {
+         MP_MSG(ctx, msgl, "Failed creating Android surface\n");
+         return VK_NULL_HANDLE;
+@@ -203,7 +212,7 @@ static bool android_update_window(struct ra_ctx *ctx)
+         goto fail;
+ 
+     if (!ra_vk_ctx_replace_surface(ctx, surface, VK_PRESENT_MODE_FIFO_KHR)) {
+-        vkDestroySurfaceKHR(vk->vkinst->instance, surface, NULL);
++        mpvk_destroy_surface(vk, surface);
+         goto fail;
+     }
+ 
+diff --git a/video/out/vulkan/context_display.c b/video/out/vulkan/context_display.c
+index 70f870a82e78bcb492be9d24d844a87bf659775c..d6aa364725868ff04ddbb79a8a7f1f576628b621 100644
+--- a/video/out/vulkan/context_display.c
++++ b/video/out/vulkan/context_display.c
+@@ -52,8 +52,32 @@ struct mode_selector {
+  */
+ static bool walk_display_properties(struct mp_log *log,
+                                     int msgl_err,
++                                    pl_vk_inst inst,
+                                     VkPhysicalDevice device,
+-                                    struct mode_selector *selector) {
++                                    struct mode_selector *selector)
++{
++    PFN_vkGetPhysicalDeviceProperties get_properties =
++        (PFN_vkGetPhysicalDeviceProperties)inst->get_proc_addr(
++            inst->instance, "vkGetPhysicalDeviceProperties");
++    PFN_vkGetPhysicalDeviceDisplayPropertiesKHR get_displays =
++        (PFN_vkGetPhysicalDeviceDisplayPropertiesKHR)inst->get_proc_addr(
++            inst->instance, "vkGetPhysicalDeviceDisplayPropertiesKHR");
++    PFN_vkGetPhysicalDeviceDisplayPlanePropertiesKHR get_planes =
++        (PFN_vkGetPhysicalDeviceDisplayPlanePropertiesKHR)inst->get_proc_addr(
++            inst->instance, "vkGetPhysicalDeviceDisplayPlanePropertiesKHR");
++    PFN_vkGetDisplayPlaneSupportedDisplaysKHR get_plane_displays =
++        (PFN_vkGetDisplayPlaneSupportedDisplaysKHR)inst->get_proc_addr(
++            inst->instance, "vkGetDisplayPlaneSupportedDisplaysKHR");
++    PFN_vkGetDisplayModePropertiesKHR get_modes =
++        (PFN_vkGetDisplayModePropertiesKHR)inst->get_proc_addr(
++            inst->instance, "vkGetDisplayModePropertiesKHR");
++    if (!get_properties || !get_displays || !get_planes ||
++        !get_plane_displays || !get_modes)
++    {
++        mp_msg(log, msgl_err, "Failed to load Vulkan display functions\n");
++        return false;
++    }
++
+     bool ret = false;
+     VkResult res;
+ 
+@@ -63,14 +87,14 @@ static bool walk_display_properties(struct mp_log *log,
+     void *tmp = talloc_new(NULL);
+ 
+     VkPhysicalDeviceProperties prop;
+-    vkGetPhysicalDeviceProperties(device, &prop);
++    get_properties(device, &prop);
+     mp_msg(log, msgl_info, "  '%s' (GPU ID %x:%x)\n", prop.deviceName,
+            (unsigned)prop.vendorID, (unsigned)prop.deviceID);
+ 
+     // Count displays. This must be done before enumerating planes with the
+     // Intel driver, or it will not enumerate any planes. WTF.
+     int num_displays = 0;
+-    vkGetPhysicalDeviceDisplayPropertiesKHR(device, &num_displays, NULL);
++    get_displays(device, &num_displays, NULL);
+     if (!num_displays) {
+         mp_msg(log, msgl_info, "    No available displays for device.\n");
+         goto done;
+@@ -83,7 +107,7 @@ static bool walk_display_properties(struct mp_log *log,
+ 
+     // Enumerate Planes
+     int num_planes = 0;
+-    vkGetPhysicalDeviceDisplayPlanePropertiesKHR(device, &num_planes, NULL);
++    get_planes(device, &num_planes, NULL);
+     if (!num_planes) {
+         mp_msg(log, msgl_info, "    No available planes for device.\n");
+         goto done;
+@@ -96,7 +120,7 @@ static bool walk_display_properties(struct mp_log *log,
+ 
+     VkDisplayPlanePropertiesKHR *planes =
+         talloc_array(tmp, VkDisplayPlanePropertiesKHR, num_planes);
+-    res = vkGetPhysicalDeviceDisplayPlanePropertiesKHR(device, &num_planes,
++    res = get_planes(device, &num_planes,
+                                                        planes);
+     if (res != VK_SUCCESS) {
+         mp_msg(log, msgl_err, "    Failed enumerating planes\n");
+@@ -108,7 +132,7 @@ static bool walk_display_properties(struct mp_log *log,
+         talloc_zero_array(tmp, VkDisplayKHR *, num_planes);
+     for (int j = 0; j < num_planes; j++) {
+         int num_displays_for_plane = 0;
+-        vkGetDisplayPlaneSupportedDisplaysKHR(device, j,
++        get_plane_displays(device, j,
+                                               &num_displays_for_plane, NULL);
+         if (!num_displays_for_plane)
+             continue;
+@@ -117,7 +141,7 @@ static bool walk_display_properties(struct mp_log *log,
+         VkDisplayKHR *displays =
+             talloc_zero_array(planes_to_displays, VkDisplayKHR,
+                               num_displays_for_plane + 1);
+-        res = vkGetDisplayPlaneSupportedDisplaysKHR(device, j,
++        res = get_plane_displays(device, j,
+                                                     &num_displays_for_plane,
+                                                     displays);
+         if (res != VK_SUCCESS) {
+@@ -130,7 +154,7 @@ static bool walk_display_properties(struct mp_log *log,
+     // Enumerate Displays and Modes
+     VkDisplayPropertiesKHR *props =
+         talloc_array(tmp, VkDisplayPropertiesKHR, num_displays);
+-    res = vkGetPhysicalDeviceDisplayPropertiesKHR(device, &num_displays, props);
++    res = get_displays(device, &num_displays, props);
+     if (res != VK_SUCCESS) {
+         mp_msg(log, msgl_err, "    Failed enumerating display properties\n");
+         goto done;
+@@ -151,7 +175,7 @@ static bool walk_display_properties(struct mp_log *log,
+         mp_msg(log, msgl_info, "    Modes:\n");
+ 
+         int num_modes = 0;
+-        vkGetDisplayModePropertiesKHR(device, display, &num_modes, NULL);
++        get_modes(device, display, &num_modes, NULL);
+         if (!num_modes) {
+             mp_msg(log, msgl_info, "      No available modes for display.\n");
+             continue;
+@@ -164,7 +188,7 @@ static bool walk_display_properties(struct mp_log *log,
+ 
+         VkDisplayModePropertiesKHR *modes =
+             talloc_array(tmp, VkDisplayModePropertiesKHR, num_modes);
+-        res = vkGetDisplayModePropertiesKHR(device, display, &num_modes, modes);
++        res = get_modes(device, display, &num_modes, modes);
+         if (res != VK_SUCCESS) {
+             mp_msg(log, msgl_err, "      Failed enumerating display modes\n");
+             continue;
+@@ -219,33 +243,41 @@ static int print_display_info(struct mp_log *log, const struct m_option *opt,
+                               struct bstr name)
+ {
+     void *ta_ctx = talloc_new(NULL);
+-    pl_log pllog = mppl_log_create(ta_ctx, log);
+-    if (!pllog)
++    struct mpvk_ctx vk = {0};
++    vk.pllog = mppl_log_create(ta_ctx, log);
++    if (!vk.pllog)
+         goto done;
+ 
+     // Create a dummy instance to list the resources
+-    mppl_log_set_probing(pllog, true);
+-    pl_vk_inst inst = pl_vk_inst_create(pllog, pl_vk_inst_params(
++    mppl_log_set_probing(vk.pllog, true);
++    bool created = mpvk_create_instance(&vk, pl_vk_inst_params(
+         .extensions = (const char *[]){
+             VK_KHR_DISPLAY_EXTENSION_NAME,
+         },
+         .num_extensions = 1,
+     ));
+-    mppl_log_set_probing(pllog, false);
+-    if (!inst) {
++    mppl_log_set_probing(vk.pllog, false);
++    if (!created) {
+         mp_warn(log, "Unable to create Vulkan instance.\n");
+         goto done;
+     }
+ 
++    pl_vk_inst inst = vk.vkinst;
++    PFN_vkEnumeratePhysicalDevices enumerate_devices =
++        (PFN_vkEnumeratePhysicalDevices)inst->get_proc_addr(
++            inst->instance, "vkEnumeratePhysicalDevices");
++    if (!enumerate_devices)
++        goto done;
++
+     uint32_t num_devices = 0;
+-    VkResult res = vkEnumeratePhysicalDevices(inst->instance, &num_devices, NULL);
++    VkResult res = enumerate_devices(inst->instance, &num_devices, NULL);
+     if (res != VK_SUCCESS || !num_devices) {
+         mp_info(log, "No Vulkan devices detected.\n");
+         goto done;
+     }
+ 
+     VkPhysicalDevice *devices = talloc_array(ta_ctx, VkPhysicalDevice, num_devices);
+-    res = vkEnumeratePhysicalDevices(inst->instance, &num_devices, devices);
++    res = enumerate_devices(inst->instance, &num_devices, devices);
+     if (res != VK_SUCCESS) {
+         mp_warn(log, "Failed enumerating physical devices.\n");
+         goto done;
+@@ -253,12 +285,11 @@ static int print_display_info(struct mp_log *log, const struct m_option *opt,
+ 
+     mp_info(log, "Vulkan Devices:\n");
+     for (int i = 0; i < num_devices; i++) {
+-        walk_display_properties(log, MSGL_WARN, devices[i], NULL);
++        walk_display_properties(log, MSGL_WARN, inst, devices[i], NULL);
+     }
+ 
+ done:
+-    pl_vk_inst_destroy(&inst);
+-    pl_log_destroy(&pllog);
++    mpvk_uninit(&vk);
+     talloc_free(ta_ctx);
+     return M_OPT_EXIT;
+ }
+@@ -392,6 +423,7 @@ static bool display_init(struct ra_ctx *ctx)
+     char *device_name = ra_vk_ctx_get_device_name(ctx);
+     struct pl_vulkan_device_params vulkan_params = {
+         .instance = vk->vkinst->instance,
++        .get_proc_addr = vk->vkinst->get_proc_addr,
+         .device_name = device_name,
+     };
+     VkPhysicalDevice device = pl_vulkan_choose_device(vk->pllog, &vulkan_params);
+@@ -409,7 +441,12 @@ static bool display_init(struct ra_ctx *ctx)
+             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2_KHR,
+             .pNext = &pci_props,
+         };
+-        vkGetPhysicalDeviceProperties2(device, &props);
++        PFN_vkGetPhysicalDeviceProperties2 get_properties =
++            (PFN_vkGetPhysicalDeviceProperties2)vk->vkinst->get_proc_addr(
++                vk->vkinst->instance, "vkGetPhysicalDeviceProperties2");
++        if (!get_properties)
++            goto error;
++        get_properties(device, &props);
+ 
+         if (!drm_setup(ctx, display_idx, &pci_props))
+             MP_WARN(ctx, "Failed to set up DRM.\n");
+@@ -421,7 +458,7 @@ static bool display_init(struct ra_ctx *ctx)
+         .plane_idx = plane_idx,
+ 
+     };
+-    if (!walk_display_properties(ctx->log, msgl, device, &selector))
++    if (!walk_display_properties(ctx->log, msgl, vk->vkinst, device, &selector))
+         goto error;
+     mode = selector.out_mode_props;
+ 
+@@ -434,8 +471,13 @@ static bool display_init(struct ra_ctx *ctx)
+         .alphaMode = VK_DISPLAY_PLANE_ALPHA_OPAQUE_BIT_KHR,
+     };
+ 
+-    res = vkCreateDisplayPlaneSurfaceKHR(vk->vkinst->instance, &xinfo, NULL,
+-                                         &vk->surface);
++    VkInstance inst = vk->vkinst->instance;
++    PFN_vkCreateDisplayPlaneSurfaceKHR create_surface =
++        (PFN_vkCreateDisplayPlaneSurfaceKHR)vk->vkinst->get_proc_addr(
++            inst, "vkCreateDisplayPlaneSurfaceKHR");
++    if (!create_surface)
++        goto error;
++    res = create_surface(inst, &xinfo, NULL, &vk->surface);
+     if (res != VK_SUCCESS) {
+         MP_MSG(ctx, msgl, "Failed creating Display surface\n");
+         goto error;
+diff --git a/video/out/vulkan/context_wayland.c b/video/out/vulkan/context_wayland.c
+index b4ebb9fa87aa74551727856bf10c53a78d6f559b..96ba9dc5985369565235f89389a97e4d40516f02 100644
+--- a/video/out/vulkan/context_wayland.c
++++ b/video/out/vulkan/context_wayland.c
+@@ -108,7 +108,11 @@ static bool wayland_vk_init(struct ra_ctx *ctx)
+     };
+ 
+     VkInstance inst = vk->vkinst->instance;
+-    VkResult res = vkCreateWaylandSurfaceKHR(inst, &wlinfo, NULL, &vk->surface);
++    PFN_vkCreateWaylandSurfaceKHR create_surface = (PFN_vkCreateWaylandSurfaceKHR)
++        vk->vkinst->get_proc_addr(inst, "vkCreateWaylandSurfaceKHR");
++    if (!create_surface)
++        goto error;
++    VkResult res = create_surface(inst, &wlinfo, NULL, &vk->surface);
+     if (res != VK_SUCCESS) {
+         MP_MSG(ctx, msgl, "Failed creating Wayland surface\n");
+         goto error;
+diff --git a/video/out/vulkan/context_xlib.c b/video/out/vulkan/context_xlib.c
+index 3adab8a51eb3ceda7c8f10993a093a32ff232662..e42c32beb850f91de40e82be85bb5b2f7088b371 100644
+--- a/video/out/vulkan/context_xlib.c
++++ b/video/out/vulkan/context_xlib.c
+@@ -82,7 +82,11 @@ static bool xlib_init(struct ra_ctx *ctx)
+     };
+ 
+     VkInstance inst = vk->vkinst->instance;
+-    VkResult res = vkCreateXlibSurfaceKHR(inst, &xinfo, NULL, &vk->surface);
++    PFN_vkCreateXlibSurfaceKHR create_surface = (PFN_vkCreateXlibSurfaceKHR)
++        vk->vkinst->get_proc_addr(inst, "vkCreateXlibSurfaceKHR");
++    if (!create_surface)
++        goto error;
++    VkResult res = create_surface(inst, &xinfo, NULL, &vk->surface);
+     if (res != VK_SUCCESS) {
+         MP_MSG(ctx, msgl, "Failed creating Xlib surface\n");
+         goto error;
+diff --git a/video/out/vulkan/utils.c b/video/out/vulkan/utils.c
+index 90297e3ef2e72abd7a8f166586ec9b18798e789e..ae80a6c670da38deeb306ddc99af2a0c247a3749 100644
+--- a/video/out/vulkan/utils.c
++++ b/video/out/vulkan/utils.c
+@@ -1,6 +1,30 @@
+ #include "video/out/placebo/utils.h"
+ #include "utils.h"
+ 
++#if HAVE_ANDROID
++#include <dlfcn.h>
++#endif
++
++bool mpvk_create_instance(struct mpvk_ctx *vk, const struct pl_vk_inst_params *params)
++{
++#if HAVE_ANDROID
++    struct pl_vk_inst_params local = *params;
++    if (!local.get_proc_addr) {
++        // API 23 can load libmpv even when the system has no Vulkan loader.
++        vk->loader = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
++        if (!vk->loader)
++            return false;
++        local.get_proc_addr = (PFN_vkGetInstanceProcAddr)
++            dlsym(vk->loader, "vkGetInstanceProcAddr");
++        if (!local.get_proc_addr)
++            return false;
++    }
++    params = &local;
++#endif
++    vk->vkinst = pl_vk_inst_create(vk->pllog, params);
++    return vk->vkinst != NULL;
++}
++
+ bool mpvk_init(struct mpvk_ctx *vk, struct ra_ctx *ctx, const char *surface_ext)
+ {
+     vk->pllog = mppl_log_create(ctx, ctx->vo->log);
+@@ -13,14 +37,14 @@ bool mpvk_init(struct mpvk_ctx *vk, struct ra_ctx *ctx, const char *surface_ext)
+     };
+ 
+     mppl_log_set_probing(vk->pllog, true);
+-    vk->vkinst = pl_vk_inst_create(vk->pllog, &(struct pl_vk_inst_params) {
++    bool created = mpvk_create_instance(vk, &(struct pl_vk_inst_params) {
+         .debug = ctx->opts.debug,
+         .debug_extra = ctx->opts.debug,
+         .extensions = exts,
+         .num_extensions = MP_ARRAY_SIZE(exts),
+     });
+     mppl_log_set_probing(vk->pllog, false);
+-    if (!vk->vkinst)
++    if (!created)
+         goto error;
+ 
+     vk->inst_extensions = vk->vkinst->extensions;
+@@ -32,19 +56,29 @@ error:
+     return false;
+ }
+ 
+-void mpvk_uninit(struct mpvk_ctx *vk)
++void mpvk_destroy_surface(struct mpvk_ctx *vk, VkSurfaceKHR surface)
+ {
+-    if (vk->surface) {
+-        mp_assert(vk->vkinst);
+-        mp_assert(vk->vkinst->get_proc_addr);
+-        PFN_vkDestroySurfaceKHR pDestroySurfaceKHR = (PFN_vkDestroySurfaceKHR)
+-            vk->vkinst->get_proc_addr(vk->vkinst->instance, "vkDestroySurfaceKHR");
+-        if (pDestroySurfaceKHR)
+-            pDestroySurfaceKHR(vk->vkinst->instance, vk->surface, NULL);
+-        vk->surface = VK_NULL_HANDLE;
+-    }
++    if (!surface)
++        return;
++
++    mp_assert(vk->vkinst && vk->vkinst->get_proc_addr);
++    PFN_vkDestroySurfaceKHR destroy_surface = (PFN_vkDestroySurfaceKHR)
++        vk->vkinst->get_proc_addr(vk->vkinst->instance, "vkDestroySurfaceKHR");
++    if (destroy_surface)
++        destroy_surface(vk->vkinst->instance, surface, NULL);
++}
+ 
++void mpvk_uninit(struct mpvk_ctx *vk)
++{
++    mpvk_destroy_surface(vk, vk->surface);
++    vk->surface = VK_NULL_HANDLE;
+     TA_FREEP(&vk->extra_queues);
+     pl_vk_inst_destroy(&vk->vkinst);
++#if HAVE_ANDROID
++    if (vk->loader) {
++        dlclose(vk->loader);
++        vk->loader = NULL;
++    }
++#endif
+     pl_log_destroy(&vk->pllog);
+ }
+diff --git a/video/out/vulkan/utils.h b/video/out/vulkan/utils.h
+index a98e1477b62a38940bba5a43750019d9aada3c3a..f5a6aee07ea1772c3bdb9ac1e7f482906ca91452 100644
+--- a/video/out/vulkan/utils.h
++++ b/video/out/vulkan/utils.h
+@@ -2,5 +2,7 @@
+ #include "common.h"
+ #include "video/out/gpu/context.h"
+ 
++bool mpvk_create_instance(struct mpvk_ctx *vk, const struct pl_vk_inst_params *params);
++void mpvk_destroy_surface(struct mpvk_ctx *vk, VkSurfaceKHR surface);
+ bool mpvk_init(struct mpvk_ctx *vk, struct ra_ctx *ctx, const char *surface_ext);
+ void mpvk_uninit(struct mpvk_ctx *vk);
