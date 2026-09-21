@@ -115,6 +115,20 @@ if [ ! -d fontconfig ]; then
 		tar -xz -C fontconfig --strip-components=1
 fi
 
+# libiconv
+if [ ! -d libiconv ]; then
+	mkdir libiconv
+	$WGET https://mirrors.ocf.berkeley.edu/gnu/libiconv/libiconv-${v_libiconv}.tar.gz -O - | \
+		tar -xz -C libiconv --strip-components=1
+fi
+
+# uchardet
+if [ ! -d uchardet ]; then
+	mkdir uchardet
+	$WGET https://gitlab.freedesktop.org/uchardet/uchardet/-/archive/v${v_uchardet}/uchardet-v${v_uchardet}.tar.gz -O - | \
+		tar -xz -C uchardet --strip-components=1
+fi
+
 # libass
 if [ "$IN_CI" -eq 1 ]; then
 	: "${LIBASS_GIT_COMMIT:?LIBASS_GIT_COMMIT must be set in CI}"
