@@ -173,6 +173,13 @@ if [ ! -d libarchive ]; then
 		tar -xJ -C libarchive --strip-components=1
 fi
 
+# rubberband
+if [ ! -d rubberband ]; then
+	mkdir rubberband
+	$WGET https://github.com/breakfastquay/rubberband/archive/refs/tags/v${v_rubberband}.tar.gz -O - | \
+		tar -xz -C rubberband --strip-components=1
+fi
+
 # libass
 if [ "$IN_CI" -eq 1 ]; then
 	: "${LIBASS_GIT_COMMIT:?LIBASS_GIT_COMMIT must be set in CI}"
