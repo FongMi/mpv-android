@@ -49,7 +49,9 @@ The Android workflow checks out `FongMi/mpv` before building dependencies;
 checkout credentials are removed after fetching the source.
 Builds run only through `workflow_dispatch`. Manual runs can select an mpv
 branch, tag, or full commit with `mpv_ref` (default: `fongmi`). The resolved
-mpv commit is recorded in the log and workflow summary.
+mpv commit is recorded in the log and workflow summary. Select a revision
+that includes the Android Vulkan runtime loader so libmpv can load even when
+Vulkan is unavailable.
 
 Manual runs can pin FFmpeg with `ffmpeg_commit`; otherwise CI resolves
 `FongMi/FFmpeg`'s `release-9.1-fongmi` branch once and uses that commit for both

@@ -33,6 +33,16 @@ clone_ci_commit() {
 	fi
 }
 
+# Little CMS
+if [ ! -d lcms2 ]; then
+	archive=lcms2-$v_lcms2.tar.gz
+	$WGET "https://github.com/mm2/Little-CMS/releases/download/lcms$v_lcms2/$archive" -O "$archive"
+	printf '%s  %s\n' "$lcms2_sha256" "$archive" | sha256sum -c -
+	tar -xz -f "$archive" "lcms2-$v_lcms2"
+	mv "lcms2-$v_lcms2" lcms2
+	rm "$archive"
+fi
+
 # mbedtls
 if [ ! -d mbedtls ]; then
 	mkdir mbedtls
@@ -180,6 +190,10 @@ download_lua() {
 if [ ! -f lua/src/lua.h ]; then
 	download_lua
 fi
+
+# shaderc is built from the NDK-provided sources; this placeholder keeps it in
+# the dependency graph without cloning an extra copy.
+mkdir -p shaderc
 
 # libplacebo
 if [ "$IN_CI" -eq 1 ]; then

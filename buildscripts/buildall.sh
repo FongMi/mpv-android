@@ -41,25 +41,26 @@ loadarch () {
 	unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
 	unset PKG_CONFIG_PATH
 
-	local apilvl=23
+	# Use the same minimum API as the packaged JNI bridge.
+	export android_api=23
 	# ndk_triple: the target triple
 	local cc_triple # how the compilers are actually prefixed
 	if [[ "$1" == "armv7l" ]]; then
 		export ndk_triple=arm-linux-androideabi
-		cc_triple=armv7a-linux-androideabi$apilvl
-		prefix_name=armv7l
+		cc_triple=armv7a-linux-androideabi$android_api
+		export prefix_name=armv7l
 	elif [[ "$1" == "arm64" ]]; then
 		export ndk_triple=aarch64-linux-android
-		cc_triple=$ndk_triple$apilvl
-		prefix_name=arm64
+		cc_triple=$ndk_triple$android_api
+		export prefix_name=arm64
 	elif [[ "$1" == "x86" ]]; then
 		export ndk_triple=i686-linux-android
-		cc_triple=$ndk_triple$apilvl
-		prefix_name=x86
+		cc_triple=$ndk_triple$android_api
+		export prefix_name=x86
 	elif [[ "$1" == "x86_64" ]]; then
 		export ndk_triple=x86_64-linux-android
-		cc_triple=$ndk_triple$apilvl
-		prefix_name=x86_64
+		cc_triple=$ndk_triple$android_api
+		export prefix_name=x86_64
 	else
 		echo "Invalid architecture" >&2
 		exit 1
@@ -120,6 +121,17 @@ CROSSFILE
 	else
 		mv "$prefix_dir"/crossfile.{tmp,txt}
 	fi
+
+	mkdir -p "$prefix_dir/lib/pkgconfig"
+	# Keep the Vulkan headers discoverable without linking the API 24 system loader.
+	# The version matches vulkan_core.h in the pinned NDK.
+	cat >"$prefix_dir/lib/pkgconfig/vulkan.pc" <<VULKANPC
+Name: Vulkan-Headers
+Description: Android NDK Vulkan headers
+Version: 1.4.335
+Libs:
+Cflags:
+VULKANPC
 }
 
 build () {
@@ -144,8 +156,8 @@ build () {
 		pushd deps/$1
 		BUILDSCRIPT=../../scripts/$1.sh
 	fi
-	[ $cleanbuild -eq 1 ] && $BUILDSCRIPT clean
-	$BUILDSCRIPT build
+	[ $cleanbuild -eq 1 ] && "$BUILDSCRIPT" clean
+	"$BUILDSCRIPT" build
 	popd
 	markbuilt $1
 }

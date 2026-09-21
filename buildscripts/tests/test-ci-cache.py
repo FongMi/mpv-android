@@ -47,6 +47,8 @@ def main():
 
         baseline = identity()
         assert identity() == baseline
+        changed(root / "scripts/shaderc.sh", baseline, True)
+        changed(root / "patches/shaderc-r30-validator-friendly-names.patch", baseline, True)
         changed(root / "include/download-deps.sh", baseline, True)
         changed(root / "scripts/ffmpeg.sh", baseline, True)
         changed(root / "scripts/mpv.sh", baseline, False)
