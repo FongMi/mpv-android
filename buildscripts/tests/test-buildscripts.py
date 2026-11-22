@@ -249,6 +249,50 @@ class BuildscriptTests(unittest.TestCase):
         self.assertIn("libdvdnav source does not match", result.stderr)
         self.assertEqual(path.read_text(), "incompatible\n")
 
+    def test_libass_patch_stack(self):
+        self.copy_source("include/apply-dependency-patch.sh")
+        source = (self.buildscripts / "include/download-deps.sh").read_text()
+        command = (". ../include/apply-dependency-patch.sh\nIN_CI=0\n"
+                   + source[source.index("# libass\n"):source.index("# lua\n")])
+        directory = self.root / "buildscripts/deps"
+
+        # Model adjacent insertions in the same context and a second patched file.
+        clean = "event\nstyle\nfont\n"
+        height = "event\nstyle\nline_height\nfont\n"
+        region = "event\nstyle\nline_height\nttml_region\nfont\n"
+        self.write_patch("libass-font-size-em", [("size", "size\n", "em\n")])
+        self.write_patch("libass-line-height", [("render", clean, height), ("parse", "parse\n", "lh\n")])
+        self.write_patch("libass-ttml-region", [("render", height, region)])
+        self.write_patch("libass-font-file", [("font", "font\n", "file\n")])
+        size = self.write("buildscripts/deps/libass/size", "size\n")
+        font = self.write("buildscripts/deps/libass/font", "font\n")
+        for render, parse, success in ((clean, "parse\n", True), (height, "lh\n", True),
+                                       (height, "parse\n", False), ("drift\n", "lh\n", False)):
+            with self.subTest(render=render, parse=parse):
+                path = self.write("buildscripts/deps/libass/render", render)
+                parser = self.write("buildscripts/deps/libass/parse", parse)
+                result = self.run_shell(command, directory)
+                if success:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    result = self.run_shell(command, directory)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(size.read_text(), "em\n")
+                    self.assertEqual(font.read_text(), "file\n")
+                    self.assertEqual(path.read_text(), region)
+                    self.assertEqual(parser.read_text(), "lh\n")
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("libass-line-height.patch", result.stderr)
+                    self.assertEqual(path.read_text(), render)
+                    self.assertEqual(parser.read_text(), parse)
+
+        self.write("buildscripts/deps/libass/render", height)
+        self.write("buildscripts/deps/libass/parse", "lh\n")
+        self.write("buildscripts/patches/libass-ttml-region.patch", "")
+        result = self.run_shell(command, directory)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("libass-ttml-region.patch", result.stderr)
+
     def test_ci_existing_ffmpeg_revision(self):
         source = (self.buildscripts / "include/download-deps.sh").read_text()
         start = source.index("# ffmpeg\n")

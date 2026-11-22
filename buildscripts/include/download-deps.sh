@@ -296,9 +296,11 @@ if [ "$IN_CI" -eq 1 ]; then
 		exit 1
 	fi
 fi
-for libass_patch in ../patches/libass-font-size-em.patch ../patches/libass-line-height.patch; do
-	apply_dependency_patch libass libass "$libass_patch"
-done
+apply_dependency_patch libass libass \
+	../patches/libass-font-size-em.patch \
+	../patches/libass-line-height.patch \
+	../patches/libass-ttml-region.patch \
+	../patches/libass-font-file.patch
 
 # lua
 check_sha256() {
