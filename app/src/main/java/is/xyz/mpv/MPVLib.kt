@@ -76,6 +76,13 @@ object MPVLib {
     external fun getPropertyString(property: String): String?
     external fun setPropertyString(property: String, value: String): Int
     external fun getPropertyByteArray(property: String): ByteArray?
+    external fun getBitmapSubtitleFrame(secondary: Boolean): BitmapSubtitleFrame?
+
+    class BitmapSubtitleFrame(val id: Long, val trackId: Int, val start: Double, val images: Array<Bitmap>)
+
+    external fun supportsAudioPcm(): Boolean
+    external fun setAudioPcmCapture(enabled: Boolean): Int
+    external fun readAudioPcm(buffer: java.nio.ByteBuffer, frame: LongArray): Int
 
     external fun observeProperty(property: String, format: Int): Int
 
