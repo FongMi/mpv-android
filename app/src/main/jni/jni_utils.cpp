@@ -200,6 +200,10 @@ bool init_methods_cache(JNIEnv *env)
             env, &android_graphics_Bitmap_createBitmap, android_graphics_Bitmap,
             "createBitmap",
             "([IIILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;") &&
+        cache_static_method(
+            env, &android_graphics_Bitmap_createEmptyBitmap, android_graphics_Bitmap,
+            "createBitmap",
+            "(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;") &&
         cache_static_field(
             env, &android_graphics_Bitmap_Config_ARGB_8888, android_graphics_Bitmap_Config,
             "ARGB_8888", "Landroid/graphics/Bitmap$Config;") &&
