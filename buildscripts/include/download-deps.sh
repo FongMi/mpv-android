@@ -289,6 +289,7 @@ if [ "$IN_CI" -eq 1 ]; then
 fi
 for libass_patch in ../patches/libass-font-size-em.patch \
                     ../patches/libass-line-height.patch \
+                    ../patches/libass-ttml-region.patch \
                     ../patches/libass-font-file.patch; do
 	apply_dependency_patch libass libass "$libass_patch"
 done
