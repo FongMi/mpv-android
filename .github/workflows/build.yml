@@ -23,6 +23,8 @@ permissions:
 env:
   FFMPEG_GIT_COMMIT: ${{ inputs.ffmpeg_commit || '' }}
   LIBPLACEBO_GIT_COMMIT: ${{ inputs.libplacebo_commit || '' }}
+  # Keep the libass source compatible with the TTML patch stack.
+  LIBASS_GIT_COMMIT: cd8fce77b7d7886cee431d8a8b168779df518596
   MPV_GIT_URL: https://github.com/FongMi/mpv.git
   MPV_GIT_REF: fongmi
   MPV_ANDROID_ARCHES: armv7l arm64
